@@ -51,7 +51,8 @@ public class MailSettingsController : ControllerBase
             port = defaultSettings.Port,
             username = defaultSettings.Username,
             fromAddress = defaultSettings.FromAddress,
-            fromName = defaultSettings.FromName
+            fromName = defaultSettings.FromName,
+            replyToAddress = defaultSettings.ReplyToAddress
         } : null;
 
         return Ok(new
@@ -221,7 +222,7 @@ public class MailSettingsController : ControllerBase
 
             await _email.SendTestAsync(settings, rcpt, subject, body, HttpContext.RequestAborted);
             await _audit.LogAsync("mailsettings.test_ok", "CompanyMailSettings", null,
-                new { req.Provider, req.Host, req.Port, req.UseSystemDefault }, User.UserId());
+                new { settings.Provider, settings.Host, settings.Port, settings.FromAddress, settings.ReplyToAddress, req.UseSystemDefault }, User.UserId());
 
             return Ok(new { message = $"Test email successfully sent to {targetEmail} via {settings.Provider} ({modeName})." });
         }

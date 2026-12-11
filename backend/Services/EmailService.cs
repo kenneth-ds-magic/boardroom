@@ -37,7 +37,10 @@ public interface IEmailService
 }
 
 /// <summary>Resolved, decrypted SMTP / API settings ready for use.</summary>
-public record ResolvedMailSettings(string Provider, string Host, int Port, string Username, string Password, string FromAddress, string FromName);
+public record ResolvedMailSettings(
+    string Provider, string Host, int Port, string Username, string Password,
+    string FromAddress, string FromName,
+    string? ReplyToAddress = null, string? ReplyToName = null);
 
 /// <summary>Resolves a company's mail configuration at runtime: uses company settings when HasCustomMail is true, otherwise falls back to environment variables.</summary>
 public class MailSettingsResolver
@@ -114,68 +117,78 @@ public class MailSettingsResolver
         }
     }
 
+    private string? GetCurrentUserName()
+    {
+        try
+        {
+            var user = _httpContextAccessor.HttpContext?.User;
+            if (user is null) return null;
+            return user.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private string? FirstNonEmptyConfig(params string[] keys)
+    {
+        foreach (var k in keys)
+        {
+            var val = _cfg[k];
+            if (!string.IsNullOrWhiteSpace(val)) return val.Trim();
+        }
+        return null;
+    }
+
     /// <summary>
     /// Resolves the system-wide default mail configuration from environment variables.
-    /// For ONLY the environment mailing option:
-    /// - smtp_from_name should be the active user company with each word first letter capital.
-    /// - from_address should be the active user email.
+    /// For the environment mailing option:
+    /// - FromAddress uses the configured SMTP_FROM_ADDRESS (so SPF/DKIM/DMARC pass on Gmail/Outlook).
+    /// - FromName uses the company name in Title Case.
+    /// - ReplyToAddress uses the active user's email so replies go directly to the user.
     /// </summary>
-    public ResolvedMailSettings? GetSystemDefaultSettings(string? companyName = null, string? activeUserEmail = null)
+    public ResolvedMailSettings? GetSystemDefaultSettings(string? companyName = null, string? activeUserEmail = null, string? activeUserName = null)
     {
-        var provider = _cfg["Mail:Provider"]
-            ?? _cfg["MAIL_PROVIDER"]
-            ?? "SMTP";
+        var provider = FirstNonEmptyConfig("Mail:Provider", "MAIL_PROVIDER") ?? "SMTP";
+        var host = FirstNonEmptyConfig("Mail:Host", "SMTP_HOST", "MAIL_HOST") ?? "";
 
-        var host = _cfg["Mail:Host"]
-            ?? _cfg["SMTP_HOST"]
-            ?? _cfg["MAIL_HOST"]
-            ?? "";
-
-        var portStr = _cfg["Mail:Port"]
-            ?? _cfg["SMTP_PORT"]
-            ?? _cfg["MAIL_PORT"]
-            ?? "587";
+        var portStr = FirstNonEmptyConfig("Mail:Port", "SMTP_PORT", "MAIL_PORT") ?? "587";
         int.TryParse(portStr, out var port);
         if (port <= 0) port = 587;
 
-        var username = _cfg["Mail:Username"]
-            ?? _cfg["SMTP_USERNAME"]
-            ?? _cfg["SMTP_USER"]
-            ?? _cfg["MAIL_USERNAME"]
-            ?? "";
+        var username = FirstNonEmptyConfig("Mail:Username", "SMTP_USERNAME", "SMTP_USER", "MAIL_USERNAME") ?? "";
+        var password = FirstNonEmptyConfig("Mail:Password", "SMTP_PASSWORD", "SMTP_PASS", "MAIL_PASSWORD") ?? "";
 
-        var password = _cfg["Mail:Password"]
-            ?? _cfg["SMTP_PASSWORD"]
-            ?? _cfg["SMTP_PASS"]
-            ?? _cfg["MAIL_PASSWORD"]
-            ?? "";
+        var envFromAddress = FirstNonEmptyConfig("Mail:FromAddress", "SMTP_FROM_ADDRESS", "SMTP_FROM_EMAIL", "MAIL_FROM_ADDRESS", "MAIL_FROM")
+            ?? (username.Contains('@') ? username : "");
 
-        var envFromAddress = _cfg["Mail:FromAddress"]
-            ?? _cfg["SMTP_FROM_ADDRESS"]
-            ?? _cfg["SMTP_FROM_EMAIL"]
-            ?? _cfg["MAIL_FROM_ADDRESS"]
-            ?? _cfg["MAIL_FROM"]
-            ?? "";
-
-        // For environment mailing option: from address should be active user email
         var effectiveUserEmail = !string.IsNullOrWhiteSpace(activeUserEmail)
             ? activeUserEmail.Trim()
-            : GetCurrentUserEmail();
+            : GetCurrentUserEmail()?.Trim();
 
-        var fromAddress = !string.IsNullOrWhiteSpace(effectiveUserEmail)
-            ? effectiveUserEmail
-            : envFromAddress;
+        var effectiveUserName = !string.IsNullOrWhiteSpace(activeUserName)
+            ? activeUserName.Trim()
+            : GetCurrentUserName()?.Trim();
 
-        // For environment mailing option: smtp_from_name should be active user company with each word first letter capital
-        var envFromName = _cfg["Mail:FromName"]
-            ?? _cfg["SMTP_FROM_NAME"]
-            ?? _cfg["MAIL_FROM_NAME"]
-            ?? "BoardRoom";
+        var fromAddress = !string.IsNullOrWhiteSpace(envFromAddress)
+            ? envFromAddress
+            : (effectiveUserEmail ?? "");
 
+        // Display name: company name in Title Case, falling back to env FromName
+        var envFromName = FirstNonEmptyConfig("Mail:FromName", "SMTP_FROM_NAME", "MAIL_FROM_NAME") ?? "BoardRoom";
         var formattedCompanyName = FormatTitleCase(companyName);
         var fromName = !string.IsNullOrWhiteSpace(formattedCompanyName)
             ? formattedCompanyName
             : FormatTitleCase(envFromName);
+
+        // Reply-To: active user's real email so replies go straight to the user
+        var hasRealUserEmail = !string.IsNullOrWhiteSpace(effectiveUserEmail)
+            && !effectiveUserEmail.EndsWith("@example.com", StringComparison.OrdinalIgnoreCase);
+        var replyToAddress = hasRealUserEmail ? effectiveUserEmail : fromAddress;
+        var replyToName = hasRealUserEmail && !string.IsNullOrWhiteSpace(effectiveUserName)
+            ? effectiveUserName
+            : fromName;
 
         if (string.IsNullOrWhiteSpace(fromAddress))
         {
@@ -188,7 +201,7 @@ public class MailSettingsResolver
             return null;
         }
 
-        return new ResolvedMailSettings(provider, host, port, username, password, fromAddress, fromName);
+        return new ResolvedMailSettings(provider, host, port, username, password, fromAddress, fromName, replyToAddress, replyToName);
     }
 
     public async Task<ResolvedMailSettings?> ResolveAsync(Guid companyId, Guid? senderUserId = null, CancellationToken ct = default)
@@ -200,7 +213,7 @@ public class MailSettingsResolver
                 .FirstOrDefaultAsync(x => x.CompanyId == companyId && x.IsActive, ct);
             if (s is not null && !string.IsNullOrWhiteSpace(s.FromAddress))
             {
-                return new ResolvedMailSettings(s.Provider, s.Host, s.Port, s.Username, Unprotect(s.PasswordEncrypted), s.FromAddress, s.FromName);
+                return new ResolvedMailSettings(s.Provider.Trim(), s.Host.Trim(), s.Port, s.Username.Trim(), Unprotect(s.PasswordEncrypted), s.FromAddress.Trim(), s.FromName.Trim());
             }
 
             _log.LogWarning("Company {CompanyId} has HasCustomMail=true, but active custom mail settings are missing or invalid.", companyId);
@@ -210,15 +223,18 @@ public class MailSettingsResolver
         // For ONLY the environment mailing option:
         var effectiveUserId = senderUserId ?? GetCurrentUserId();
         string? activeUserEmail = null;
+        string? activeUserName = null;
         if (effectiveUserId.HasValue)
         {
-            activeUserEmail = await _db.Users.AsNoTracking()
-                .Where(u => u.Id == effectiveUserId.Value)
-                .Select(u => u.Email)
+            var u = await _db.Users.AsNoTracking()
+                .Where(x => x.Id == effectiveUserId.Value)
+                .Select(x => new { x.Email, x.Name })
                 .FirstOrDefaultAsync(ct);
+            activeUserEmail = u?.Email;
+            activeUserName = u?.Name;
         }
 
-        var defaultSettings = GetSystemDefaultSettings(company?.Name, activeUserEmail);
+        var defaultSettings = GetSystemDefaultSettings(company?.Name, activeUserEmail, activeUserName);
         if (defaultSettings is null)
         {
             _log.LogWarning("Company {CompanyId} is set to use system mail (HasCustomMail=false), but default mail environment variables are not configured.", companyId);
@@ -231,14 +247,17 @@ public class MailSettingsResolver
         var company = await _db.Companies.AsNoTracking().FirstOrDefaultAsync(c => c.Id == companyId, ct);
         var effectiveUserId = senderUserId ?? GetCurrentUserId();
         string? activeUserEmail = null;
+        string? activeUserName = null;
         if (effectiveUserId.HasValue)
         {
-            activeUserEmail = await _db.Users.AsNoTracking()
-                .Where(u => u.Id == effectiveUserId.Value)
-                .Select(u => u.Email)
+            var u = await _db.Users.AsNoTracking()
+                .Where(x => x.Id == effectiveUserId.Value)
+                .Select(x => new { x.Email, x.Name })
                 .FirstOrDefaultAsync(ct);
+            activeUserEmail = u?.Email;
+            activeUserName = u?.Name;
         }
-        return GetSystemDefaultSettings(company?.Name, activeUserEmail);
+        return GetSystemDefaultSettings(company?.Name, activeUserEmail, activeUserName);
     }
 }
 
@@ -284,11 +303,14 @@ public class SmtpEmailService : IEmailService
         {
             try
             {
-                if (settings.Provider == "SMTP")
+                var provider = settings.Provider.Trim();
+                if (provider.Equals("SMTP", StringComparison.OrdinalIgnoreCase))
                 {
                     var msg = new MimeMessage();
                     msg.From.Add(new MailboxAddress(settings.FromName, settings.FromAddress));
-                    msg.ReplyTo.Add(new MailboxAddress(settings.FromName, settings.FromAddress));
+                    var replyToAddr = !string.IsNullOrWhiteSpace(settings.ReplyToAddress) ? settings.ReplyToAddress : settings.FromAddress;
+                    var replyToName = !string.IsNullOrWhiteSpace(settings.ReplyToName) ? settings.ReplyToName : settings.FromName;
+                    msg.ReplyTo.Add(new MailboxAddress(replyToName, replyToAddr));
                     msg.To.Add(new MailboxAddress(recipient.Name, recipient.Email)); // individual send — no BCC
                     msg.Subject = subject;
                     var builder = new BodyBuilder { HtmlBody = htmlBody, TextBody = HtmlToText(htmlBody) };
@@ -301,15 +323,15 @@ public class SmtpEmailService : IEmailService
 
                     await SendViaSmtpAsync(settings, msg, ct);
                 }
-                else if (settings.Provider == "Mailgun")
+                else if (provider.Equals("Mailgun", StringComparison.OrdinalIgnoreCase))
                 {
                     await SendViaMailgunAsync(settings, recipient, subject, htmlBody, attachments, ct);
                 }
-                else if (settings.Provider == "SendGrid")
+                else if (provider.Equals("SendGrid", StringComparison.OrdinalIgnoreCase))
                 {
                     await SendViaSendGridAsync(settings, recipient, subject, htmlBody, attachments, ct);
                 }
-                else if (settings.Provider == "Brevo")
+                else if (provider.Equals("Brevo", StringComparison.OrdinalIgnoreCase))
                 {
                     await SendViaBrevoAsync(settings, recipient, subject, htmlBody, attachments, ct);
                 }
@@ -332,31 +354,36 @@ public class SmtpEmailService : IEmailService
             Action = "email.sent",
             ResourceType = "Email",
             DetailsJson = JsonSerializer.Serialize(new { companyId, recipient = recipient.Email, subject, templateKey,
-                links = links.Select(l => l.Url), status = log.Status })
+                from = settings?.FromAddress, replyTo = settings?.ReplyToAddress,
+                links = links.Select(l => l.Url), status = log.Status, error = log.Error })
         });
         await _db.SaveChangesAsync(ct);
     }
 
     public async Task SendTestAsync(ResolvedMailSettings s, EmailRecipient recipient, string subject, string htmlBody, CancellationToken ct = default)
     {
-        if (s.Provider == "SMTP")
+        var provider = s.Provider.Trim();
+        if (provider.Equals("SMTP", StringComparison.OrdinalIgnoreCase))
         {
             var msg = new MimeMessage();
             msg.From.Add(new MailboxAddress(s.FromName, s.FromAddress));
+            var replyToAddr = !string.IsNullOrWhiteSpace(s.ReplyToAddress) ? s.ReplyToAddress : s.FromAddress;
+            var replyToName = !string.IsNullOrWhiteSpace(s.ReplyToName) ? s.ReplyToName : s.FromName;
+            msg.ReplyTo.Add(new MailboxAddress(replyToName, replyToAddr));
             msg.To.Add(new MailboxAddress(recipient.Name, recipient.Email));
             msg.Subject = subject;
             msg.Body = new BodyBuilder { HtmlBody = htmlBody, TextBody = HtmlToText(htmlBody) }.ToMessageBody();
             await SendViaSmtpAsync(s, msg, ct);
         }
-        else if (s.Provider == "Mailgun")
+        else if (provider.Equals("Mailgun", StringComparison.OrdinalIgnoreCase))
         {
             await SendViaMailgunAsync(s, recipient, subject, htmlBody, null, ct);
         }
-        else if (s.Provider == "SendGrid")
+        else if (provider.Equals("SendGrid", StringComparison.OrdinalIgnoreCase))
         {
             await SendViaSendGridAsync(s, recipient, subject, htmlBody, null, ct);
         }
-        else if (s.Provider == "Brevo")
+        else if (provider.Equals("Brevo", StringComparison.OrdinalIgnoreCase))
         {
             await SendViaBrevoAsync(s, recipient, subject, htmlBody, null, ct);
         }
@@ -368,15 +395,34 @@ public class SmtpEmailService : IEmailService
 
     public static async Task SendViaSmtpAsync(ResolvedMailSettings s, MimeMessage msg, CancellationToken ct)
     {
-        using var client = new SmtpClient();
-        client.ServerCertificateValidationCallback = (s, c, h, e) => true;
-        var options = s.Port == 465 ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.Auto;
-        await client.ConnectAsync(s.Host, s.Port, options, ct);
-        if (!string.IsNullOrEmpty(s.Username))
-            await client.AuthenticateAsync(s.Username, s.Password, ct);
-        await client.SendAsync(msg, ct);
-        await client.DisconnectAsync(true, ct);
+        const int maxAttempts = 3;
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            try
+            {
+                using var client = new SmtpClient();
+                client.Timeout = 20_000;
+                client.ServerCertificateValidationCallback = (_, _, _, _) => true;
+                var options = s.Port == 465 ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.Auto;
+                await client.ConnectAsync(s.Host, s.Port, options, ct);
+                if (!string.IsNullOrEmpty(s.Username))
+                    await client.AuthenticateAsync(s.Username, s.Password, ct);
+                await client.SendAsync(msg, ct);
+                await client.DisconnectAsync(true, ct);
+                return;
+            }
+            catch (Exception ex) when (attempt < maxAttempts && IsTransientSmtpError(ex))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(attempt), ct);
+            }
+        }
     }
+
+    private static bool IsTransientSmtpError(Exception ex) =>
+        ex is System.Net.Sockets.SocketException
+        || ex is IOException
+        || ex is TimeoutException
+        || (ex is SmtpCommandException sce && (int)sce.StatusCode >= 400 && (int)sce.StatusCode < 500);
 
     private async Task SendViaMailgunAsync(ResolvedMailSettings s, EmailRecipient recipient, string subject, string htmlBody,
         IEnumerable<(string fileName, byte[] content, string mime)>? attachments, CancellationToken ct)
@@ -391,6 +437,8 @@ public class SmtpEmailService : IEmailService
 
         using var content = new MultipartFormDataContent();
         content.Add(new StringContent($"{s.FromName} <{s.FromAddress}>"), "from");
+        if (!string.IsNullOrWhiteSpace(s.ReplyToAddress))
+            content.Add(new StringContent($"{s.ReplyToName ?? s.FromName} <{s.ReplyToAddress}>"), "h:Reply-To");
         content.Add(new StringContent($"{recipient.Name} <{recipient.Email}>"), "to");
         content.Add(new StringContent(subject), "subject");
         content.Add(new StringContent(htmlBody), "html");
@@ -433,6 +481,9 @@ public class SmtpEmailService : IEmailService
                 }
             },
             from = new { email = s.FromAddress, name = s.FromName },
+            reply_to = !string.IsNullOrWhiteSpace(s.ReplyToAddress)
+                ? new { email = s.ReplyToAddress, name = s.ReplyToName ?? s.FromName }
+                : null,
             subject = subject,
             content = new[]
             {
@@ -447,7 +498,7 @@ public class SmtpEmailService : IEmailService
             }).ToArray()
         };
 
-        var json = JsonSerializer.Serialize(payload);
+        var json = JsonSerializer.Serialize(payload, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
         using var content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
         var res = await client.PostAsync("https://api.sendgrid.com/v3/mail/send", content, ct);
         if (!res.IsSuccessStatusCode)
@@ -466,6 +517,9 @@ public class SmtpEmailService : IEmailService
         var payload = new
         {
             sender = new { name = s.FromName, email = s.FromAddress },
+            replyTo = !string.IsNullOrWhiteSpace(s.ReplyToAddress)
+                ? new { name = s.ReplyToName ?? s.FromName, email = s.ReplyToAddress }
+                : null,
             to = new[]
             {
                 new { email = recipient.Email, name = recipient.Name }
@@ -480,7 +534,7 @@ public class SmtpEmailService : IEmailService
             }).ToArray()
         };
 
-        var json = JsonSerializer.Serialize(payload);
+        var json = JsonSerializer.Serialize(payload, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
         using var content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
         var res = await client.PostAsync("https://api.brevo.com/v3/smtp/email", content, ct);
         if (!res.IsSuccessStatusCode)

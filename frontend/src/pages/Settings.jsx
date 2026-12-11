@@ -952,7 +952,7 @@ export default function Settings() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: '0.85rem', color: 'var(--bottle)' }}>
                   <span style={{ fontSize: '1.1rem' }}>🌐</span>
                   <div>
-                    <strong>System Default Mail Active</strong>: Dispatches invites with your company name (Title Case) and active user email via <code>.env</code>.
+                    <strong>System Default Mail Active</strong>: Sends from the system relay address with your company name (Title Case) and sets Reply-To to your user email via <code>.env</code>.
                   </div>
                 </div>
                 <button
