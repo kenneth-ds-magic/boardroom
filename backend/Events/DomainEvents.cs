@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using BoardRoom.Api.Services;
 
 namespace BoardRoom.Api.Events;
 
@@ -6,6 +7,7 @@ public abstract record DomainEvent
 {
     public DateTime OccurredAt { get; } = DateTime.UtcNow;
     public Guid? TriggeredByUserId { get; init; }
+    public string? RequestBaseUrl { get; init; }
 }
 
 // The six notification triggers
@@ -32,8 +34,25 @@ public class ChannelEventBus : IEventBus
 {
     private readonly Channel<DomainEvent> _channel =
         Channel.CreateBounded<DomainEvent>(new BoundedChannelOptions(10_000) { FullMode = BoundedChannelFullMode.Wait });
+    private readonly IHttpContextAccessor _httpContextAccessor;
+    private readonly BaseUrlResolver _baseUrl;
 
-    public ValueTask PublishAsync(DomainEvent evt, CancellationToken ct = default) => _channel.Writer.WriteAsync(evt, ct);
+    public ChannelEventBus(IHttpContextAccessor httpContextAccessor, BaseUrlResolver baseUrl)
+    {
+        _httpContextAccessor = httpContextAccessor;
+        _baseUrl = baseUrl;
+    }
+
+    public ValueTask PublishAsync(DomainEvent evt, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(evt.RequestBaseUrl))
+        {
+            var reqBaseUrl = _baseUrl.ExtractFromHttpContext(_httpContextAccessor.HttpContext);
+            if (!string.IsNullOrWhiteSpace(reqBaseUrl))
+                evt = evt with { RequestBaseUrl = reqBaseUrl };
+        }
+        return _channel.Writer.WriteAsync(evt, ct);
+    }
     public ChannelReader<DomainEvent> Reader => _channel.Reader;
 }
 

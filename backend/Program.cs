@@ -40,6 +40,7 @@ builder.Services.AddAuthorization();
 builder.Services.AddHttpClient();
 builder.Services.AddHttpContextAccessor();
 
+builder.Services.AddSingleton<BaseUrlResolver>();
 builder.Services.AddSingleton<IEventBus, ChannelEventBus>();
 builder.Services.AddSingleton<FileStorageService>();
 builder.Services.AddSingleton<MinioStorageService>();
@@ -51,8 +52,20 @@ builder.Services.AddScoped<NotificationService>();
 builder.Services.AddHostedService<EventDispatcherService>();
 builder.Services.AddHostedService<ActionPointReminderService>();
 
+var corsOrigins = new[]
+{
+    builder.Configuration["APP_BASE_URL"],
+    builder.Configuration["BASE_URL"],
+    builder.Configuration["App:BaseUrl"],
+    "http://localhost:5173"
+}
+.Where(u => !string.IsNullOrWhiteSpace(u))
+.Select(u => u!.Trim().TrimEnd('/'))
+.Distinct(StringComparer.OrdinalIgnoreCase)
+.ToArray();
+
 builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
-    p.WithOrigins(builder.Configuration["App:BaseUrl"] ?? "http://localhost:5173", "http://localhost:5173")
+    p.WithOrigins(corsOrigins)
      .AllowAnyHeader().AllowAnyMethod()));
 
 var app = builder.Build();
@@ -113,6 +126,7 @@ app.UseAuthentication();
 // 2. Re-verifies membership status is Active on every request — stale JWTs are immediately rejected.
 app.Use(async (ctx, next) =>
 {
+    ctx.RequestServices.GetRequiredService<BaseUrlResolver>().ObserveRequest(ctx);
     var user = ctx.User;
     if (user.Identity?.IsAuthenticated == true && user.FindFirstValue("purpose") != "select")
     {

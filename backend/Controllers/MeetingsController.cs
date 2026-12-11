@@ -129,20 +129,24 @@ public class MeetingsController : ControllerBase
         return Ok();
     }
 
-    /// <summary>Schedule and email invites. Requires at least one agenda item.</summary>
+    /// <summary>Schedule and email invites (or resend invites for an already-scheduled meeting). Requires at least one agenda item.</summary>
     [HttpPost("{id:guid}/send-invites")]
     [Authorize(Roles = "Secretary,Admin")]
     public async Task<IActionResult> SendInvites(Guid id)
     {
         var m = await _db.Meetings.Include(x => x.AgendaItems).FirstOrDefaultAsync(x => x.Id == id);
         if (m is null || m.CompanyId != User.CompanyId()) return NotFound();
+        if (m.MinutesStatus == MinutesStatus.Finalized)
+            return Conflict(new { error = "Minutes are finalized; the record is locked." });
         if (m.AgendaItems.Count == 0)
             return BadRequest(new { error = NoAgendaError });
+        var isResend = m.Status == MeetingStatus.Scheduled;
         m.Status = MeetingStatus.Scheduled;
+        m.HasUnsentUpdates = false;
         await _db.SaveChangesAsync();
-        await _audit.LogAsync("meeting.invites_sent", "Meeting", m.Id, null, User.UserId());
+        await _audit.LogAsync(isResend ? "meeting.invites_resent" : "meeting.invites_sent", "Meeting", m.Id, null, User.UserId());
         await _bus.PublishAsync(new MeetingScheduled(m.Id, IsUpdate: false) { TriggeredByUserId = User.UserId() }); // trigger 1
-        return Ok();
+        return Ok(new { resent = isResend });
     }
 
     /// <summary>"Email updates to board": revised notice + updated .ics to everyone. Scheduled meetings only.</summary>
@@ -152,6 +156,8 @@ public class MeetingsController : ControllerBase
     {
         var m = await _db.Meetings.Include(x => x.AgendaItems).FirstOrDefaultAsync(x => x.Id == id);
         if (m is null || m.CompanyId != User.CompanyId()) return NotFound();
+        if (m.MinutesStatus == MinutesStatus.Finalized)
+            return Conflict(new { error = "Minutes are finalized; the record is locked." });
         if (m.Status != MeetingStatus.Scheduled)
             return BadRequest(new { error = "Updates can only be sent for meetings in the Scheduled state." });
         if (m.AgendaItems.Count == 0)

@@ -40,8 +40,8 @@ public class NotificationService
             .Where(x => x.rcpt is not null && !string.IsNullOrWhiteSpace(x.rcpt!.Email))
             .Select(x => (x.a, x.rcpt!));
 
-    private Task<string> LinkFor(EmailRecipient r, LinkResource res, Guid id, CancellationToken ct) =>
-        _links.IssueAsync(r.UserId, r.ContactId, res, id, ct);
+    private Task<string> LinkFor(EmailRecipient r, LinkResource res, Guid id, string? requestBaseUrl, CancellationToken ct) =>
+        _links.IssueAsync(r.UserId, r.ContactId, res, id, requestBaseUrl, ct);
 
     // 1. Meeting Scheduled / Updated — email all attendees (users + contacts), with .ics attachment
     private async Task OnMeetingScheduledAsync(MeetingScheduled e, CancellationToken ct)
@@ -53,7 +53,7 @@ public class NotificationService
 
         foreach (var (att, rcpt) in Recipients(m))
         {
-            var url = await LinkFor(rcpt, LinkResource.MeetingWorkspace, m.Id, ct);
+            var url = await LinkFor(rcpt, LinkResource.MeetingWorkspace, m.Id, e.RequestBaseUrl, ct);
             var links = att.UserId != null
                 ? new[] { new EmailLink("Open meeting workspace", url) }
                 : Array.Empty<EmailLink>();
@@ -93,7 +93,7 @@ public class NotificationService
             var links = new List<EmailLink>();
             foreach (var p in papers)
                 links.Add(new EmailLink($"Download: {p.Title} (v{p.CurrentVersion})",
-                    await LinkFor(rcpt, LinkResource.Paper, p.Id, ct)));
+                    await LinkFor(rcpt, LinkResource.Paper, p.Id, e.RequestBaseUrl, ct)));
 
             var summary = string.Join("", papers.Select(p =>
                 $"<li>{System.Net.WebUtility.HtmlEncode(p.Title)} — version {p.CurrentVersion}</li>"));
@@ -138,7 +138,7 @@ public class NotificationService
             {
                 var isUser = att.UserId != null;
                 var links = isUser
-                    ? new[] { new EmailLink("Read the minutes", await LinkFor(rcpt, LinkResource.Minutes, m.Id, ct)) }
+                    ? new[] { new EmailLink("Read the minutes", await LinkFor(rcpt, LinkResource.Minutes, m.Id, e.RequestBaseUrl, ct)) }
                     : Array.Empty<EmailLink>();
 
                 var body = EmailTemplates.Layout($"Minutes finalized: {m.Title}",
@@ -165,7 +165,7 @@ public class NotificationService
         if (rcpt is null) return;
 
         var links = a.Assignee is not null
-            ? new[] { new EmailLink("View action point", await LinkFor(rcpt, LinkResource.MeetingWorkspace, a.MeetingId, ct)) }
+            ? new[] { new EmailLink("View action point", await LinkFor(rcpt, LinkResource.MeetingWorkspace, a.MeetingId, e.RequestBaseUrl, ct)) }
             : Array.Empty<EmailLink>();
         var body = EmailTemplates.Layout("You have a new action point",
             $"""
@@ -188,7 +188,7 @@ public class NotificationService
         if (rcpt is null) return;
 
         var links = a.Assignee is not null
-            ? new[] { new EmailLink("Open action point", await LinkFor(rcpt, LinkResource.MeetingWorkspace, a.MeetingId, ct)) }
+            ? new[] { new EmailLink("Open action point", await LinkFor(rcpt, LinkResource.MeetingWorkspace, a.MeetingId, e.RequestBaseUrl, ct)) }
             : Array.Empty<EmailLink>();
         var body = EmailTemplates.Layout($"Reminder: action due in {e.DaysBefore} day{(e.DaysBefore == 1 ? "" : "s")}",
             $"""
@@ -221,7 +221,7 @@ public class NotificationService
         foreach (var u in users)
         {
             var rcpt = EmailRecipient.ForUser(u);
-            var links = new[] { new EmailLink("Open meeting workspace", await LinkFor(rcpt, LinkResource.MeetingWorkspace, a.MeetingId, ct)) };
+            var links = new[] { new EmailLink("Open meeting workspace", await LinkFor(rcpt, LinkResource.MeetingWorkspace, a.MeetingId, e.RequestBaseUrl, ct)) };
             var body = EmailTemplates.Layout("Action point completed",
                 $"""
                 <p>{System.Net.WebUtility.HtmlEncode(a.Description)}</p>
@@ -263,7 +263,7 @@ public class NotificationService
         foreach (var (att, rcpt) in Recipients(m))
         {
             var isUser = att.UserId != null;
-            var url = await LinkFor(rcpt, LinkResource.MeetingWorkspace, m.Id, ct);
+            var url = await LinkFor(rcpt, LinkResource.MeetingWorkspace, m.Id, e.RequestBaseUrl, ct);
             var links = isUser
                 ? new[] { new EmailLink("Open meeting workspace", url) }
                 : Array.Empty<EmailLink>();

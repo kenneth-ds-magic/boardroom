@@ -13,6 +13,7 @@ export default function MeetingWorkspace() {
   const [tab, setTab] = useState('agenda')
   const [toast, setToast] = useState('')
   const [showEdit, setShowEdit] = useState(false)
+  const [sendingNotice, setSendingNotice] = useState(false)
   const user = getUser()
   const isManagement = ['Secretary', 'Admin'].includes(user.role)
 
@@ -24,19 +25,28 @@ export default function MeetingWorkspace() {
   const finalized = m.minutesStatus === 'Finalized'
   const say = msg => { setToast(msg); setTimeout(() => setToast(''), 6000) }
 
-  async function sendInvites() {
+  async function sendInvites(isResend = false) {
+    if (sendingNotice) return
+    setSendingNotice(true)
     try {
       await api(`/meetings/${id}/send-invites`, { method: 'POST' })
-      say('Invitations emailed to all attendees with their personal secure links.')
-      load()
+      say(isResend
+        ? 'Invitations resent to all attendees with their personal secure links.'
+        : 'Invitations emailed to all attendees with their personal secure links.')
+      await load()
     } catch (e) { say(e.message) }   // e.g. agenda-required 400 from the server
+    finally { setSendingNotice(false) }
   }
 
   async function sendUpdates() {
+    if (sendingNotice) return
+    setSendingNotice(true)
     try {
       await api(`/meetings/${id}/send-updates`, { method: 'POST' })
       say('Revised notices and updated calendar files have been emailed to all attendees.')
+      await load()
     } catch (e) { say(e.message) }
+    finally { setSendingNotice(false) }
   }
 
   return (
@@ -70,8 +80,21 @@ export default function MeetingWorkspace() {
               <button className="btn ghost" onClick={() => setShowEdit(v => !v)}>
                 {showEdit ? 'Close details' : 'Edit meeting details'}
               </button>
-              {m.status === 'Draft' && <button className="btn" onClick={sendInvites}>Send invites to attendees</button>}
-              {m.status === 'Scheduled' && m.hasUnsentUpdates && <button className="btn" onClick={sendUpdates}>Email updates</button>}
+              {m.status === 'Draft' && (
+                <button className="btn" disabled={sendingNotice} onClick={() => sendInvites(false)}>
+                  {sendingNotice ? 'Sending invites…' : 'Send invites to attendees'}
+                </button>
+              )}
+              {m.status === 'Scheduled' && m.hasUnsentUpdates && (
+                <button className="btn" disabled={sendingNotice} onClick={sendUpdates}>
+                  {sendingNotice ? 'Emailing updates…' : 'Email updates'}
+                </button>
+              )}
+              {m.status === 'Scheduled' && !m.hasUnsentUpdates && (
+                <button className="btn" disabled={sendingNotice} onClick={() => sendInvites(true)}>
+                  {sendingNotice ? 'Resending invites…' : 'Resend invites'}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -171,7 +194,7 @@ function MeetingDetailsForm({ meeting, onSaved, onError }) {
       <AttendeePicker directory={directory} value={attendees} onChange={setAttendees} />
       {meeting.status === 'Scheduled' && (
         <p style={{ fontSize: '0.8rem', color: 'var(--brass-dark, var(--brass))' }}>
-          This meeting is announced — saving will automatically email every attendee an updated notice and calendar file.
+          This meeting is already scheduled — after saving, click &ldquo;Email updates&rdquo; to send every attendee a revised notice and updated calendar file.
         </p>
       )}
       <div className="form-actions"><button className="btn">Save changes</button></div>
